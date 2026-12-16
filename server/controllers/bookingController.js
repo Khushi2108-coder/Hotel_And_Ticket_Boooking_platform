@@ -2,15 +2,106 @@ import crypto from "crypto";
 import Booking from "../models/Booking.js";
 import Hotel from "../models/Hotel.js";
 import Room from "../models/Room.js";
+import InventoryDay from "../models/InventoryDay.js";
 import User from "../models/User.js";
+import {
+  isSmtpConfigured,
+  sendBookingConfirmationEmail,
+  sendBookingCancellationEmail,
+} from "../services/emailService.js";
 
 /**
- * Generate a unique, readable booking reference. Format: SE-XXXXXXXX  (8 chars, deterministic per timestamp)
+ * Generate a unique, readable booking reference.
+ * Format: SE-XXXXXXXX
  */
 function generateReference() {
-  const ts  = Date.now().toString(36).toUpperCase();
+  const ts = Date.now().toString(36).toUpperCase();
   const rnd = crypto.randomBytes(3).toString("hex").toUpperCase();
-  return `SE-${ts}${rnd}`.slice(0, 11); // SE-XXXXXXXX
+  return `SE-${ts}${rnd}`.slice(0, 11);
+}
+
+/**
+ * Safely send booking confirmation email without rolling back a committed booking.
+ * Prevents duplicate emails using notifications.confirmationSentAt.
+ */
+export async function sendBookingConfirmationSafely(bookingDoc, hotel = null, room = null) {
+  if (!bookingDoc || bookingDoc.status !== "confirmed") {
+    return { sent: false, reason: "Booking is not confirmed." };
+  }
+  if (bookingDoc.notifications?.confirmationSentAt) {
+    return { sent: false, alreadySent: true, reason: "Confirmation email already sent." };
+  }
+
+  const toEmail = bookingDoc.guestDetails?.email;
+  if (!toEmail) {
+    return { sent: false, reason: "Guest email is missing." };
+  }
+
+  if (!isSmtpConfigured()) {
+    return { sent: false, reason: "SMTP is not configured." };
+  }
+
+  try {
+    await sendBookingConfirmationEmail(toEmail, bookingDoc, hotel, room);
+    await Booking.findByIdAndUpdate(bookingDoc._id, {
+      $set: {
+        "notifications.confirmationSentAt": new Date(),
+        "notifications.lastError": "",
+      },
+    });
+    return { sent: true };
+  } catch (err) {
+    await Booking.findByIdAndUpdate(bookingDoc._id, {
+      $set: { "notifications.lastError": err.message || "Email delivery failed." },
+    }).catch(() => {});
+    console.warn(`⚠️  [Booking] Confirmation email failed for ${bookingDoc.reference}:`, err.message);
+    return { sent: false, error: err.message };
+  }
+}
+
+/**
+ * Safely send booking cancellation email without rolling back cancellation.
+ * Prevents duplicate emails using notifications.cancellationSentAt.
+ */
+export async function sendBookingCancellationSafely(bookingDoc, refundInfo = {}) {
+  if (!bookingDoc || bookingDoc.status !== "cancelled") {
+    return { sent: false, reason: "Booking is not cancelled." };
+  }
+  if (bookingDoc.notifications?.cancellationSentAt) {
+    return { sent: false, alreadySent: true, reason: "Cancellation email already sent." };
+  }
+
+  const toEmail = bookingDoc.guestDetails?.email;
+  if (!toEmail || !isSmtpConfigured()) {
+    return { sent: false, reason: "Recipient or SMTP unavailable." };
+  }
+
+  try {
+    await sendBookingCancellationEmail(toEmail, bookingDoc, refundInfo);
+    await Booking.findByIdAndUpdate(bookingDoc._id, {
+      $set: {
+        "notifications.cancellationSentAt": new Date(),
+        "notifications.lastError": "",
+      },
+    });
+    return { sent: true };
+  } catch (err) {
+    await Booking.findByIdAndUpdate(bookingDoc._id, {
+      $set: { "notifications.lastError": err.message || "Email delivery failed." },
+    }).catch(() => {});
+    console.warn(`⚠️  [Booking] Cancellation email failed for ${bookingDoc.reference}:`, err.message);
+    return { sent: false, error: err.message };
+  }
+}
+
+function canAccessBooking(reqUser, booking) {
+  if (!reqUser) return false;
+  if (reqUser.role === "admin") return true;
+  const userId = String(reqUser._id || reqUser.id || "");
+  const bookingUserId = String(booking.userId || "");
+  const userEmail = (reqUser.email || "").toLowerCase();
+  const bookingEmail = (booking.guestDetails?.email || "").toLowerCase();
+  return (userId && bookingUserId && userId === bookingUserId) || (userEmail && bookingEmail && userEmail === bookingEmail);
 }
 
 /**
@@ -18,10 +109,10 @@ function generateReference() {
  */
 export async function getMyBookings(req, res, next) {
   try {
-    const userId    = req.user?._id || req.user?.id;
+    const userId = req.user?._id || req.user?.id;
     const userEmail = req.user?.email?.toLowerCase();
     const orConditions = [];
-    if (userId)    orConditions.push({ userId: String(userId) });
+    if (userId) orConditions.push({ userId: String(userId) });
     if (userId && /^[0-9a-fA-F]{24}$/.test(String(userId))) {
       orConditions.push({ userId });
     }
@@ -70,15 +161,8 @@ export async function getBookingById(req, res, next) {
       return res.status(404).json({ success: false, message: `Booking ${id} was not found.` });
     }
 
-    // Authorization: user can only see their own booking (admin can see all)
-    if (req.user && req.user.role !== "admin") {
-      const userId = String(req.user._id || req.user.id || "");
-      const bookingUserId = String(booking.userId || "");
-      const userEmail = (req.user.email || "").toLowerCase();
-      const bookingEmail = (booking.guestDetails?.email || "").toLowerCase();
-      if (userId !== bookingUserId && userEmail !== bookingEmail) {
-        return res.status(403).json({ success: false, message: "Unauthorized to view this booking." });
-      }
+    if (req.user && !canAccessBooking(req.user, booking)) {
+      return res.status(403).json({ success: false, message: "Unauthorized to view this booking." });
     }
     return res.status(200).json({ success: true, booking });
   } catch (error) {
@@ -87,30 +171,43 @@ export async function getBookingById(req, res, next) {
 }
 
 /**
- * Create a new booking
+ * Create a new booking with server-side pricing, availability check & idempotency.
  * POST /api/bookings
  */
 export async function createBooking(req, res, next) {
   try {
     const {
       hotelId,
-      hotelName,
-      hotelCity,
-      hotelImage,
       roomId,
-      roomName,
-      roomPrice,
       checkIn,
       checkOut,
+      checkInTime,
+      checkOutTime,
       guests,
       rooms,
       guestName,
       email,
       phone,
       specialRequests,
+      redeemPoints,
+      paymentMethod = "razorpay",
+      idempotencyKey,
     } = req.body;
 
-    // Validate hotel exists
+    // 1. Idempotency check to prevent duplicate bookings
+    if (idempotencyKey) {
+      const existing = await Booking.findOne({ idempotencyKey: String(idempotencyKey) }).lean();
+      if (existing) {
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          message: "Existing booking retrieved.",
+          booking: existing,
+        });
+      }
+    }
+
+    // 2. Validate hotel exists
     let hotel = null;
     if (/^[0-9a-fA-F]{24}$/.test(String(hotelId))) {
       hotel = await Hotel.findById(hotelId).lean();
@@ -122,80 +219,201 @@ export async function createBooking(req, res, next) {
       return res.status(404).json({ success: false, message: `Hotel ${hotelId} not found.` });
     }
 
-    // Resolve room
+    // 3. Resolve room from MongoDB
     let room = null;
     if (roomId && /^[0-9a-fA-F]{24}$/.test(String(roomId))) {
       room = await Room.findById(roomId).lean();
     }
+    if (!room && roomId) {
+      room = await Room.findOne({ hotelId: hotel._id, legacyId: String(roomId) }).lean();
+    }
     if (!room) {
-      room = await Room.findOne({ hotelId: hotel._id }).lean();
+      room = await Room.findOne({ hotelId: hotel._id, isActive: { $ne: false } }).lean();
     }
     if (!room) {
       return res.status(404).json({ success: false, message: "No rooms available for this hotel." });
     }
 
-    // Calculate nights
-    const start  = new Date(`${checkIn}T00:00:00`);
-    const end    = new Date(`${checkOut}T00:00:00`);
-    const nights = Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000));
+    // 4. Validate dates & availability
+    const start = new Date(`${checkIn}T00:00:00.000Z`);
+    const end = new Date(`${checkOut}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+      return res.status(400).json({ success: false, message: "Check-out date must be after check-in date." });
+    }
 
-    const pricePerNight = Number(roomPrice) || room.basePrice || 3500;
-    const roomCount     = Number(rooms) || 1;
-    const subtotal      = pricePerNight * nights * roomCount;
-    const taxes         = Math.round(subtotal * 0.12);
-    const total         = subtotal + taxes;
+    const nights = Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000));
+    const roomCount = Math.max(1, Number(rooms) || 1);
+    const guestCount = Math.max(1, Number(guests) || 1);
+
+    if ((room.totalInventory || 1) < roomCount) {
+      return res.status(409).json({
+        success: false,
+        message: `Only ${room.totalInventory} room(s) of this type are available.`,
+      });
+    }
+
+    const invDocs = await InventoryDay.find({
+      roomId: room._id,
+      date: { $gte: start, $lt: end },
+    }).lean();
+
+    for (const inv of invDocs) {
+      if (inv.blocked || inv.available < roomCount) {
+        return res.status(409).json({
+          success: false,
+          message: "Selected room is unavailable for one or more nights in your date range.",
+        });
+      }
+    }
+
+    // 5. Server-side independent price calculation (NEVER trust frontend price/total)
+    const pricePerNight = Number(room.basePrice ?? hotel.price ?? 3500);
+    const subtotal = pricePerNight * nights * roomCount;
+    const taxes = Math.round(subtotal * 0.12);
+
+    let pointsRedeemed = 0;
+    let pointsDiscount = 0;
+    const uid = req.user?._id || req.user?.id;
+    if (redeemPoints && uid) {
+      const dbUser = await User.findById(uid).select("loyaltyPoints").lean();
+      const availablePoints = Number(dbUser?.loyaltyPoints || 0);
+      pointsRedeemed = Math.min(availablePoints, 500, Math.floor(subtotal * 0.5));
+      pointsDiscount = pointsRedeemed;
+    }
+
+    const total = Math.max(0, subtotal + taxes - pointsDiscount);
+    const normalizedMethod = ["razorpay", "pay_at_hotel", "netbanking", "mock"].includes(paymentMethod)
+      ? paymentMethod
+      : "razorpay";
+
+    const isPayAtHotel = normalizedMethod === "pay_at_hotel";
+    const initialStatus = isPayAtHotel ? "confirmed" : "pending";
+    const initialPaymentStatus = isPayAtHotel ? "pay_at_hotel" : "pending";
+    const pointsEarned = isPayAtHotel ? Math.round(total / 100) : 0;
 
     const reference = generateReference();
 
     const booking = new Booking({
       reference,
-      userId:   req.user ? (req.user._id || req.user.id) : null,
-      hotelId:  hotel._id,
-      roomId:   room._id,
-      hotelName:  hotelName  || hotel.name  || "",
-      hotelCity:  hotelCity  || hotel.city  || "",
-      hotelImage: hotelImage || hotel.image || "",
-      roomName:   roomName   || room.name   || "",
-      roomPrice:  pricePerNight,
-      checkIn:    new Date(checkIn),
-      checkOut:   new Date(checkOut),
-      guests:   Number(guests) || 2,
-      rooms:    roomCount,
+      userId: uid || undefined,
+      hotelId: hotel._id,
+      roomId: room._id,
+      hotelName: hotel.name || "",
+      hotelCity: hotel.city || hotel.location?.city || "",
+      hotelImage: hotel.image || hotel.images?.[0] || "",
+      roomName: room.name || "",
+      roomPrice: pricePerNight,
+      checkIn: start,
+      checkOut: end,
+      checkInTime: checkInTime || "14:00",
+      checkOutTime: checkOutTime || "11:00",
+      guests: guestCount,
+      rooms: roomCount,
       nights,
       subtotal,
       taxes,
       total,
+      pointsRedeemed,
+      pointsEarned,
+      paymentMethod: normalizedMethod,
+      paymentStatus: initialPaymentStatus,
+      idempotencyKey: idempotencyKey ? String(idempotencyKey) : undefined,
       guestDetails: {
-        name:  (guestName || "Guest").trim(),
-        email: (email || req.user?.email || "guest@stayease.com").toLowerCase().trim(),
-        phone: (phone || "").trim(),
+        name: (guestName || req.user?.name || "Guest").trim(),
+        email: (email || req.user?.email || "").toLowerCase().trim(),
+        phone: (phone || req.user?.phone || "").trim(),
       },
       pricing: {
-        baseAmount:        subtotal,
+        baseAmount: subtotal,
         taxes,
-        totalAmount:       total,
-        weekendSurcharge:  0,
+        totalAmount: total,
+        weekendSurcharge: 0,
         seasonalSurcharge: 0,
-        couponDiscount:    0,
-        pointsDiscount:    0,
+        couponDiscount: 0,
+        pointsDiscount,
       },
       specialRequests: specialRequests || "",
-      status: "confirmed",
+      status: initialStatus,
     });
 
     await booking.save();
 
-    // Award loyalty points if logged in
-    if (req.user?._id || req.user?.id) {
-      const uid = req.user._id || req.user.id;
-      const addedPoints = Math.round(total / 100);
-      await User.findByIdAndUpdate(uid, { $inc: { loyaltyPoints: addedPoints } });
+    let emailResult = { sent: false };
+    if (isPayAtHotel) {
+      if (uid && (pointsEarned > 0 || pointsRedeemed > 0)) {
+        await User.findByIdAndUpdate(uid, {
+          $inc: { loyaltyPoints: pointsEarned - pointsRedeemed },
+        });
+      }
+      emailResult = await sendBookingConfirmationSafely(booking, hotel, room);
     }
+
+    const latestBooking = await Booking.findById(booking._id).lean();
 
     return res.status(201).json({
       success: true,
-      message: "Booking confirmed successfully!",
-      booking: booking.toObject(),
+      message: isPayAtHotel
+        ? "Booking confirmed! Pay upon check-in."
+        : "Booking created. Complete payment verification to confirm.",
+      emailSent: Boolean(emailResult.sent),
+      booking: latestBooking,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Resend booking confirmation email safely (retry mechanism)
+ * POST /api/bookings/:id/resend-confirmation
+ */
+export async function resendBookingConfirmation(req, res, next) {
+  try {
+    const { id } = req.params;
+    let booking = null;
+    if (/^[0-9a-fA-F]{24}$/.test(id)) {
+      booking = await Booking.findById(id);
+    } else {
+      booking = await Booking.findOne({ reference: id.toUpperCase() });
+    }
+
+    if (!booking) {
+      return res.status(404).json({ success: false, message: "Booking not found." });
+    }
+
+    if (!canAccessBooking(req.user, booking)) {
+      return res.status(403).json({ success: false, message: "Unauthorized." });
+    }
+
+    if (booking.status !== "confirmed") {
+      return res.status(400).json({
+        success: false,
+        message: "Confirmation emails can only be sent for confirmed bookings.",
+      });
+    }
+
+    if (booking.notifications?.confirmationSentAt) {
+      return res.status(200).json({
+        success: true,
+        alreadySent: true,
+        message: "Confirmation email was already delivered for this booking.",
+      });
+    }
+
+    const hotel = await Hotel.findById(booking.hotelId).lean();
+    const room = await Room.findById(booking.roomId).lean();
+    const result = await sendBookingConfirmationSafely(booking, hotel, room);
+
+    if (!result.sent) {
+      return res.status(503).json({
+        success: false,
+        message: result.error || result.reason || "Failed to send confirmation email.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking confirmation email sent successfully.",
     });
   } catch (error) {
     next(error);
@@ -209,26 +427,23 @@ export async function createBooking(req, res, next) {
 export async function updateBooking(req, res, next) {
   try {
     const { id } = req.params;
-
-    let filter = /^[0-9a-fA-F]{24}$/.test(id) ? { _id: id } : { legacyId: id };
+    const filter = /^[0-9a-fA-F]{24}$/.test(id) ? { _id: id } : { legacyId: id };
 
     const existing = await Booking.findOne(filter).lean();
     if (!existing) {
       return res.status(404).json({ success: false, message: "Booking not found." });
     }
 
-    // Ownership check
-    if (req.user && req.user.role !== "admin") {
-      const reqUserId = String(req.user._id || req.user.id || "");
-      const bkUserId  = String(existing.userId || "");
-      if (reqUserId !== bkUserId) {
-        return res.status(403).json({ success: false, message: "Unauthorized to update this booking." });
-      }
+    if (!canAccessBooking(req.user, existing)) {
+      return res.status(403).json({ success: false, message: "Unauthorized to update this booking." });
     }
+
+    const allowedUpdates = {};
+    if (req.body.specialRequests !== undefined) allowedUpdates.specialRequests = req.body.specialRequests;
 
     const updated = await Booking.findOneAndUpdate(
       filter,
-      { $set: req.body },
+      { $set: allowedUpdates },
       { new: true, runValidators: true }
     ).lean();
 
@@ -239,32 +454,82 @@ export async function updateBooking(req, res, next) {
 }
 
 /**
- * Cancel or delete a booking
+ * Cancel a booking (authorized users only) and send cancellation email
  * DELETE /api/bookings/:id
  */
 export async function cancelBooking(req, res, next) {
   try {
     const { id } = req.params;
 
-    let filter = /^[0-9a-fA-F]{24}$/.test(id) ? { _id: id } : { legacyId: id };
+    let filter = /^[0-9a-fA-F]{24}$/.test(id)
+      ? { _id: id }
+      : { $or: [{ legacyId: id }, { reference: id.toUpperCase() }] };
 
     const booking = await Booking.findOne(filter).lean();
     if (!booking) {
       return res.status(404).json({ success: false, message: "Booking not found." });
     }
 
-    if (req.query.permanent === "true") {
-      await Booking.findOneAndDelete(filter);
+    if (!canAccessBooking(req.user, booking)) {
+      return res.status(403).json({ success: false, message: "Unauthorized to cancel this booking." });
+    }
+
+    if (req.query.permanent === "true" && req.user?.role === "admin") {
+      await Booking.findOneAndDelete({ _id: booking._id });
       return res.status(200).json({ success: true, message: "Booking record deleted permanently." });
     }
 
-    const cancelled = await Booking.findOneAndUpdate(
-      filter,
-      { $set: { status: "cancelled", cancelledAt: new Date() } },
-      { new: true }
-    ).lean();
+    if (booking.status === "cancelled") {
+      return res.status(200).json({
+        success: true,
+        alreadyCancelled: true,
+        message: "Booking is already cancelled.",
+        booking,
+      });
+    }
 
-    return res.status(200).json({ success: true, message: "Booking has been cancelled.", booking: cancelled });
+    let refundAmount = 0;
+    let refundStatus = "not_applicable";
+    if (booking.paymentStatus === "paid" && (booking.pricing?.totalAmount || booking.total || 0) > 0) {
+      const paidTotal = Number(booking.pricing?.totalAmount || booking.total || 0);
+      const hoursUntilCheckIn = (new Date(booking.checkIn).getTime() - Date.now()) / 3600000;
+      if (booking.cancellationPolicy === "flexible") {
+        refundAmount = paidTotal;
+      } else if (booking.cancellationPolicy === "moderate") {
+        refundAmount = hoursUntilCheckIn >= 48 ? paidTotal : Math.round(paidTotal * 0.5);
+      } else {
+        refundAmount = 0;
+      }
+      refundStatus = refundAmount > 0 ? "pending" : "not_applicable";
+    }
+
+    const cancelled = await Booking.findByIdAndUpdate(
+      booking._id,
+      {
+        $set: {
+          status: "cancelled",
+          cancelledAt: new Date(),
+          cancellationReason: req.body?.reason || "",
+          refundAmount,
+          refundStatus,
+        },
+      },
+      { new: true }
+    );
+
+    const emailResult = await sendBookingCancellationSafely(cancelled, {
+      refundAmount,
+      refundStatus,
+    });
+
+    const latest = await Booking.findById(booking._id).lean();
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking has been cancelled.",
+      emailSent: Boolean(emailResult.sent),
+      booking: latest,
+    });
   } catch (error) {
     next(error);
   }

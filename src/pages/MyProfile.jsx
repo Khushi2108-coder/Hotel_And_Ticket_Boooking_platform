@@ -217,11 +217,14 @@ export default function MyProfile() {
     setIsCancelling(true);
 
     try {
-      await bookingAPI.cancel(cancellingBooking.id);
+      const targetId = cancellingBooking._id || cancellingBooking.id || cancellingBooking.reference;
+      await bookingAPI.cancel(targetId);
       // Update local state immediately
       setBookings((prev) =>
         prev.map((b) =>
-          b.id === cancellingBooking.id ? { ...b, status: "Cancelled" } : b
+          (b._id || b.id) === (cancellingBooking._id || cancellingBooking.id)
+            ? { ...b, status: "Cancelled" }
+            : b
         )
       );
       setNotice({

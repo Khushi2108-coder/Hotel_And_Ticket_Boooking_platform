@@ -54,9 +54,19 @@ async function fetchWithAuth(url, options = {}, retryOn401 = true) {
           options.headers["Authorization"] = `Bearer ${refreshData.token}`;
           res = await fetch(url, options);
         }
+      } else {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+        sessionStorage.removeItem("token");
+        sessionStorage.removeItem("user");
+        window.dispatchEvent(new Event("stayease:auth-expired"));
       }
     } catch {
-      // Refresh failed, proceed to return original 401
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("user");
+      window.dispatchEvent(new Event("stayease:auth-expired"));
     }
   }
 
@@ -216,6 +226,72 @@ export const bookingAPI = {
     });
     const result = await res.json();
     if (!res.ok) throw new Error(result.message || "Failed to cancel booking.");
+    return result;
+  },
+
+  async resendConfirmation(id) {
+    const res = await fetchWithAuth(`${API_BASE_URL}/bookings/${id}/resend-confirmation`, {
+      method: "POST",
+      headers: getHeaders(),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.message || "Failed to resend confirmation email.");
+    return result;
+  },
+};
+
+// ----------------- Payments API -----------------
+export const paymentAPI = {
+  async getConfig() {
+    const res = await fetch(`${API_BASE_URL}/payments/config`, {
+      method: "GET",
+      headers: getHeaders(),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.message || "Failed to fetch payment configuration.");
+    return result;
+  },
+
+  async createOrder(payload) {
+    const res = await fetchWithAuth(`${API_BASE_URL}/payments/create-order`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.message || "Failed to create payment order.");
+    return result;
+  },
+
+  async verify(payload) {
+    const res = await fetchWithAuth(`${API_BASE_URL}/payments/verify`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.message || "Payment verification failed.");
+    return result;
+  },
+
+  async recordFailure(payload) {
+    const res = await fetchWithAuth(`${API_BASE_URL}/payments/failure`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const result = await res.json();
+    return result;
+  },
+
+  async mockComplete(payload) {
+    const res = await fetchWithAuth(`${API_BASE_URL}/payments/mock-complete`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.message || "Mock payment request failed.");
     return result;
   },
 };

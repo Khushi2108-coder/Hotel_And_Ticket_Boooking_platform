@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { userRepository } from "../repositories/userRepository.js";
 import { bookingRepository } from "../repositories/bookingRepository.js";
+import { isSmtpConfigured, sendPasswordChangedEmail } from "../services/emailService.js";
 
 /**
  * Get full user profile with account statistics
@@ -145,6 +146,14 @@ export async function changePassword(req, res, next) {
       password: hashedPassword,
       refreshToken: null,
     });
+
+    if (isSmtpConfigured()) {
+      try {
+        await sendPasswordChangedEmail(user.email, user.name);
+      } catch (mailErr) {
+        console.warn("⚠️  [User] Password-changed notification failed:", mailErr.message);
+      }
+    }
 
     return res.status(200).json({
       success: true,

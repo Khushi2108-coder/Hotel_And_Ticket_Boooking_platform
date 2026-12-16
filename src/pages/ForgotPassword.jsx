@@ -12,8 +12,8 @@ export default function ForgotPassword() {
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [emailSent, setEmailSent] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [devResetUrl, setDevResetUrl] = useState("");
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -32,9 +32,7 @@ export default function ForgotPassword() {
     setLoading(true);
     try {
       const res = await authAPI.forgotPassword({ email: email.trim() });
-      if (res.devResetUrl) {
-        setDevResetUrl(res.devResetUrl);
-      }
+      setEmailSent(res.emailSent !== false);
       setIsSubmitted(true);
     } catch (err) {
       setError(err.message || "Failed to process password reset. Please try again.");
@@ -65,15 +63,9 @@ export default function ForgotPassword() {
                 If an account exists for <strong>{email}</strong>, you will receive an email with instructions to securely reset your password.
               </p>
 
-              {devResetUrl && (
-                <div className="p-3 my-2 text-left bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs">
-                  <span className="font-semibold text-amber-800 dark:text-amber-300">Development preview link:</span>
-                  <a
-                    href={devResetUrl}
-                    className="block text-blue-600 dark:text-blue-400 underline break-all mt-1"
-                  >
-                    {devResetUrl}
-                  </a>
+              {!emailSent && (
+                <div className="p-3 my-2 text-left bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-800 dark:text-amber-300">
+                  SMTP email delivery is not configured in this local environment. Configure Gmail SMTP in <code>server/.env</code> to receive real reset emails.
                 </div>
               )}
 

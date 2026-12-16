@@ -36,6 +36,9 @@ export const config = {
   // CORS
   CORS_ORIGIN: process.env.CORS_ORIGIN || "http://localhost:5173",
 
+  // Payment Gateway Provider: "MOCK" (dev/demo) | "RAZORPAY" (real gateway)
+  PAYMENT_PROVIDER: (process.env.PAYMENT_PROVIDER || "MOCK").toUpperCase(),
+
   // Razorpay
   RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID,
   RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET,

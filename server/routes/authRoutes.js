@@ -1,4 +1,5 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import {
   register,
   login,
@@ -19,6 +20,17 @@ import {
 
 const router = Router();
 
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: process.env.NODE_ENV === "production" ? 5 : 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many password reset requests. Please try again in 15 minutes.",
+  },
+});
+
 /**
  * Authentication Routes
  */
@@ -36,10 +48,10 @@ router.post("/refresh", refreshToken);
 router.post("/logout", logout);
 
 // POST /api/auth/forgot-password
-router.post("/forgot-password", validateForgotPassword, forgotPassword);
+router.post("/forgot-password", passwordResetLimiter, validateForgotPassword, forgotPassword);
 
 // POST /api/auth/reset-password/:token
-router.post("/reset-password/:token", validateResetPassword, resetPassword);
+router.post("/reset-password/:token", passwordResetLimiter, validateResetPassword, resetPassword);
 
 // POST /api/auth/google (Google OAuth)
 router.post("/google", googleLogin);

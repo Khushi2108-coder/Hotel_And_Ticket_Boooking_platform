@@ -14,6 +14,7 @@
     "migrate:verify": "node server/scripts/verifyMigration.mjs",
     "test:db": "node server/tests/runTests.js",
     "test:auth": "node server/tests/testPhase4Auth.js",
+    "test:workflow": "node server/tests/testEmailAndBookingWorkflow.js",
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview"

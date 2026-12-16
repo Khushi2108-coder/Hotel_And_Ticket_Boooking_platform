@@ -61,6 +61,12 @@ export function AuthProvider({ children }) {
           }
         } catch (refreshErr) {
           console.warn("Token refresh failed on init:", refreshErr.message);
+          localStorage.removeItem("token");
+          localStorage.removeItem("user");
+          sessionStorage.removeItem("token");
+          sessionStorage.removeItem("user");
+          setToken(null);
+          setUser(null);
         }
       } finally {
         setLoading(false);
@@ -68,6 +74,13 @@ export function AuthProvider({ children }) {
     }
 
     syncCurrentUser();
+
+    const handleAuthExpired = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener("stayease:auth-expired", handleAuthExpired);
+    return () => window.removeEventListener("stayease:auth-expired", handleAuthExpired);
   }, []);
 
   const login = useCallback((newToken, userData, remember = true) => {

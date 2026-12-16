@@ -10,7 +10,12 @@ import {
   hashToken,
 } from "../utils/generateToken.js";
 import { config } from "../config/config.js";
-import { sendPasswordResetEmail } from "../services/emailService.js";
+import {
+  isSmtpConfigured,
+  sendWelcomeEmail,
+  sendPasswordResetEmail,
+  sendPasswordChangedEmail,
+} from "../services/emailService.js";
 
 // Helper to extract cookie from request without requiring cookie-parser
 function getCookie(req, name) {
@@ -111,12 +116,24 @@ export async function register(req, res, next) {
     // Set HTTP-only cookie
     setRefreshTokenCookie(res, refreshToken);
 
+    // Send welcome email (best-effort; registration succeeds even if SMTP is unconfigured)
+    let welcomeEmailSent = false;
+    if (isSmtpConfigured()) {
+      try {
+        await sendWelcomeEmail(newUser.email, newUser.name);
+        welcomeEmailSent = true;
+      } catch (mailErr) {
+        console.warn("⚠️  [Auth] Welcome email delivery failed:", mailErr.message);
+      }
+    }
+
     const { password: _, refreshToken: __, resetPasswordToken: ___, ...safeUser } = newUser;
 
     return res.status(201).json({
       success: true,
       message: "Registration successful! Welcome to StayEase.",
       token,
+      welcomeEmailSent,
       user: safeUser,
     });
   } catch (error) {
@@ -347,15 +364,23 @@ export async function forgotPassword(req, res, next) {
     const frontendBaseUrl = (config.FRONTEND_URL || config.CLIENT_URL || "http://localhost:5173").replace(/\/+$/, "");
     const resetUrl = `${frontendBaseUrl}/reset-password/${rawResetToken}`;
 
-    // Attempt to send email via configured nodemailer service
     let emailSent = false;
-    try {
-      if (config.EMAIL_USER && config.EMAIL_PASS) {
+    if (isSmtpConfigured()) {
+      try {
         await sendPasswordResetEmail(user.email, resetUrl, user.name);
         emailSent = true;
+      } catch (mailErr) {
+        console.error("❌ [Auth] Password reset email delivery failed:", mailErr.message);
+        return res.status(503).json({
+          success: false,
+          message: "Unable to send password reset email right now. Please try again later.",
+        });
       }
-    } catch (mailErr) {
-      console.warn("⚠️  Email delivery failed (SMTP may not be configured):", mailErr.message);
+    } else if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({
+        success: false,
+        message: "Email service is not configured. Please contact support.",
+      });
     }
 
     const response = {
@@ -364,8 +389,8 @@ export async function forgotPassword(req, res, next) {
       emailSent,
     };
 
-    // In development mode, provide reset token for automated testing & UI verification
-    if (process.env.NODE_ENV !== "production") {
+    // In non-production test/dev environments without SMTP, expose devToken for automated tests only
+    if (process.env.NODE_ENV !== "production" && !emailSent) {
       response.devToken = rawResetToken;
       response.devResetUrl = resetUrl;
     }
@@ -424,9 +449,21 @@ export async function resetPassword(req, res, next) {
     // Clear any active cookie
     clearRefreshTokenCookie(res);
 
+    // Send password changed confirmation email (best-effort)
+    let notificationSent = false;
+    if (isSmtpConfigured()) {
+      try {
+        await sendPasswordChangedEmail(user.email, user.name);
+        notificationSent = true;
+      } catch (mailErr) {
+        console.warn("⚠️  [Auth] Password-changed notification failed:", mailErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       message: "Password has been successfully reset. Please log in with your new password.",
+      notificationSent,
     });
   } catch (error) {
     next(error);

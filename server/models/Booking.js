@@ -15,7 +15,7 @@ const bookingSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: false,
     },
     hotelId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -75,6 +75,22 @@ const bookingSchema = new mongoose.Schema(
       enum: ["pending", "confirmed", "cancelled", "completed", "no_show"],
       default: "pending",
       set: (v) => (v ? v.toLowerCase() : v),
+    },
+    paymentMethod: {
+      type: String,
+      enum: ["razorpay", "pay_at_hotel", "netbanking", "mock"],
+      default: "razorpay",
+    },
+    paymentStatus: {
+      type: String,
+      enum: ["pending", "paid", "mock_paid", "pay_at_hotel", "failed", "refunded"],
+      default: "pending",
+    },
+    idempotencyKey: { type: String, index: true, sparse: true },
+    notifications: {
+      confirmationSentAt: { type: Date },
+      cancellationSentAt: { type: Date },
+      lastError: { type: String, default: "" },
     },
 
     cancellationPolicy: {

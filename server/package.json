@@ -11,7 +11,8 @@
     "migrate:dry-run": "node scripts/migrateFromJson.js --dry-run",
     "verify:atlas": "node tests/verifyAtlas.js",
     "test:db": "node tests/runTests.js",
-    "test:auth": "node tests/testPhase4Auth.js"
+    "test:auth": "node tests/testPhase4Auth.js",
+    "test:workflow": "node tests/testEmailAndBookingWorkflow.js"
   },
   "keywords": [
     "hotel",
@@ -35,6 +36,8 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.5.0",
     "mongoose-paginate-v2": "^1.8.0",
-    "node-cron": "^3.0.2"
+    "node-cron": "^3.0.2",
+    "nodemailer": "^10.6.1",
+    "razorpay": "^2.9.8"
   }
 }

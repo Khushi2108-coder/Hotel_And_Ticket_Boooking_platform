@@ -11,10 +11,17 @@ const paymentSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: false,
     },
 
-    // Razorpay identifiers
+    provider: {
+      type: String,
+      enum: ["razorpay", "mock"],
+      default: "razorpay",
+    },
+    isMock: { type: Boolean, default: false },
+
+    // Razorpay or Mock order identifiers
     razorpayOrderId: {
       type: String,
       required: true,
@@ -45,8 +52,6 @@ const paymentSchema = new mongoose.Schema(
 );
 
 paymentSchema.index({ bookingId: 1 });
-paymentSchema.index({ razorpayOrderId: 1 }, { unique: true });
-paymentSchema.index({ razorpayPaymentId: 1 }, { sparse: true });
 paymentSchema.index({ userId: 1 });
 
 const Payment = mongoose.model("Payment", paymentSchema);
