@@ -3,8 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import GoogleAccountModal from "../components/GoogleAccountModal";
 import "./Auth.css";
-
-const API_URL = "http://localhost:5001/api/auth";
+const API_URL = `${import.meta.env.VITE_API_URL || "http://localhost:5001/api"}/auth`;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function validate(values, isRegister) {
