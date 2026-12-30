@@ -5,7 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import GoogleAccountModal from "../components/GoogleAccountModal";
 import "./Signup.css";
 
-const API_URL = "http://localhost:5001/api/auth";
+const API_URL = `${import.meta.env.VITE_API_URL || "http://localhost:5001/api"}/auth`;
 
 export default function Signup() {
   const navigate = useNavigate();
